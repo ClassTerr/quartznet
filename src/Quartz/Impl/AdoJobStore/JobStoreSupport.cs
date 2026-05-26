@@ -23,6 +23,7 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using System.Transactions;
 
 using Microsoft.Extensions.Logging;
 
@@ -364,13 +365,20 @@ public abstract class JobStoreSupport : AdoConstants, IJobStore
     protected abstract ValueTask<ConnectionAndTransactionHolder> GetNonManagedTXConnection();
 
     /// <summary>
-    /// Gets the connection and starts a new transaction.
+    /// Gets the connection and starts a new transaction, or enlists in an ambient
+    /// <see cref="System.Transactions.TransactionScope"/> if one is active.
     /// </summary>
+    /// <remarks>
+    /// When an ambient <see cref="System.Transactions.Transaction"/> is present the connection is
+    /// automatically enlisted in it and no additional ADO.NET transaction is started.
+    /// This allows Quartz scheduling operations to participate in a caller-managed
+    /// <see cref="System.Transactions.TransactionScope"/> alongside other database work (e.g. EF Core).
+    /// </remarks>
     /// <returns></returns>
     protected virtual async ValueTask<ConnectionAndTransactionHolder> GetConnection()
     {
         DbConnection conn;
-        DbTransaction tx;
+        DbTransaction? tx;
         try
         {
             conn = ConnectionManager.GetConnection(DataSource);
@@ -382,15 +390,25 @@ public abstract class JobStoreSupport : AdoConstants, IJobStore
             return default;
         }
 
+        // When there is an ambient System.Transactions transaction the connection is
+        // automatically enlisted in it upon Open(). Starting a second (local) transaction
+        // on the same connection would fail on drivers that do not support nested
+        // transactions (e.g. Npgsql/PostgreSQL).  Skip the local BeginTransaction and
+        // let the caller-owned TransactionScope manage commit/rollback instead.
+        if (Transaction.Current is not null)
+        {
+            return new ConnectionAndTransactionHolder(conn, null);
+        }
+
         try
         {
             if (TxIsolationLevelSerializable)
             {
-                tx = await conn.BeginTransactionAsync(IsolationLevel.Serializable).ConfigureAwait(false);
+                tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.Serializable).ConfigureAwait(false);
             }
             else
             {
-                tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted).ConfigureAwait(false);
+                tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted).ConfigureAwait(false);
             }
         }
         catch (Exception e)
