@@ -23,7 +23,6 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
-using System.Transactions;
 
 using Microsoft.Extensions.Logging;
 
@@ -395,7 +394,7 @@ public abstract class JobStoreSupport : AdoConstants, IJobStore
         // on the same connection would fail on drivers that do not support nested
         // transactions (e.g. Npgsql/PostgreSQL).  Skip the local BeginTransaction and
         // let the caller-owned TransactionScope manage commit/rollback instead.
-        if (Transaction.Current is not null)
+        if (System.Transactions.Transaction.Current is not null)
         {
             return new ConnectionAndTransactionHolder(conn, null);
         }
@@ -404,11 +403,11 @@ public abstract class JobStoreSupport : AdoConstants, IJobStore
         {
             if (TxIsolationLevelSerializable)
             {
-                tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.Serializable).ConfigureAwait(false);
+                tx = await conn.BeginTransactionAsync(IsolationLevel.Serializable).ConfigureAwait(false);
             }
             else
             {
-                tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted).ConfigureAwait(false);
+                tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted).ConfigureAwait(false);
             }
         }
         catch (Exception e)
